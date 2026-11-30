@@ -5,7 +5,7 @@
  *   { token, acao, ...dados }
  * Ações: ping, mes, graficos, pagar, gasto, previaMes, criarMes,
  *        abater (pagamento de conta atrasada, igual ao menu "Registrar pagamento de divida"),
- *        saldo (quanto tem na conta agora: aba SALDO),
+ *        saldo (ajuste do saldo que veio do mês anterior: aba SALDO),
  *        faturas, importarFatura, atualizarLinhaFatura (essas três em Faturas.gs).
  *
  * As contas NÃO são refeitas aqui: os números vêm das mesmas funções do
@@ -26,7 +26,7 @@
  * Não tem onOpen. Só pode existir UM doGet/doPost no projeto.
  **********************************************************************/
 
-const VERSAO_SCRIPT = 4;
+const VERSAO_SCRIPT = 5;
 
 const API_CFG = {
   PESSOAS: ['Manu', 'José'],
@@ -35,14 +35,17 @@ const API_CFG = {
   // contas de boleto/Pix que não devem ir no crédito (pede confirmação)
   FORA_DO_CARTAO: ['CAIXA', 'MRV', 'WEBROPAY', 'UNIAO', 'INTERNET', 'LUZ', 'AGUA', 'SEGURO', 'IPVA'],
   VALOR_MAXIMO: 50000,          // trava contra vírgula errada (10506 em vez de 105,06)
-  SINCRONIZAR_ENTRADAS_MIN: 10  // de quanto em quanto tempo, no máximo, puxa as diárias do José
+  SINCRONIZAR_ENTRADAS_MIN: 10, // de quanto em quanto tempo, no máximo, puxa as diárias do José
+  // primeiro mês que começa com o que sobrou do mês anterior (antes disso a aba ENTRADAS
+  // não tinha tudo o que entrou, e a "sobra" desses meses não é de verdade)
+  SALDO_DESDE: '12/2026'
 };
 
 const API_PROP_USUARIOS = 'APP_USUARIOS';   // { chave: { nome, papel, criadaEm } }
 const API_PROP_URL_PWA = 'APP_URL_PWA';
 const API_PROP_URL_API = 'APP_URL_API';
 const API_ABA_LOG = 'LOG DO APP';
-const API_ABA_SALDO = 'SALDO';   // DATA | VALOR NA CONTA | QUEM — a última linha é o saldo atual
+const API_ABA_SALDO = 'SALDO';   // MES | VEIO DO MES ANTERIOR | QUEM | QUANDO — vale a última linha de cada mês (vazio = automático)
 
 /* ================= entrada ================= */
 
@@ -185,6 +188,7 @@ function apiDadosMes_(mes) {
 
   const tz = Session.getScriptTimeZone();
   const hoje = Utilities.formatDate(new Date(), tz, 'MM/yyyy');
+  const inicial = apiSaldoInicial_(mes);
 
   return {
     mes: mes,
@@ -201,14 +205,15 @@ function apiDadosMes_(mes) {
       total: apiR2_(r.total),
       fixas: apiR2_(r.totalFixo),
       variaveis: apiR2_(r.totalVariavel),
-      sobraHoje: apiR2_(entrou - r.totalPago),
-      fechaMes: apiR2_(entrou - r.totalPago - r.emAberto),
+      inicial: inicial.valor,
+      sobraHoje: apiR2_(inicial.valor + entrou - r.totalPago),
+      fechaMes: apiR2_(inicial.valor + entrou - r.totalPago - r.emAberto),
       atrasado: apiR2_(atrasado),
       noCartao: apiR2_(noCartao)
     },
     contas: contas,
     atrasadas: atrasadas,
-    saldo: apiLerSaldo_(),
+    inicial: inicial,
     entradas: entradas,
     config: { pessoas: API_CFG.PESSOAS, atalhos: API_CFG.ATALHOS, foraDoCartao: API_CFG.FORA_DO_CARTAO },
     atualizadoEm: Utilities.formatDate(new Date(), tz, "dd/MM 'às' HH:mm")
@@ -283,58 +288,109 @@ function apiAgruparAtrasadas_(pendencias) {
   }).sort((a, b) => b.saldo - a.saldo);
 }
 
-/* ================= saldo na conta ================= */
+/* ================= saldo que vem do mês anterior ================= */
+
+/** Ajustes feitos à mão: { 'MM/AAAA': { valor (null = voltou ao automático), quem, quando } } */
+function apiLerAjustesSaldo_() {
+  const aba = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(API_ABA_SALDO);
+  const m = {};
+  if (!aba || aba.getLastRow() < 2) return m;
+  const tz = Session.getScriptTimeZone();
+  aba.getRange(2, 1, aba.getLastRow() - 1, 4).getValues().forEach(l => {
+    const mes = apiRef_(l[0]);
+    if (!mes) return;
+    m[mes] = {   // a última linha do mês é a que vale
+      valor: l[1] === '' || l[1] == null ? null : apiR2_(Number(l[1]) || 0),
+      quem: String(l[2] || ''),
+      quando: l[3] instanceof Date ? Utilities.formatDate(l[3], tz, 'dd/MM') : ''
+    };
+  });
+  return m;
+}
 
 /**
- * Quanto tem na conta agora (a última linha da aba SALDO).
- * desatualizado = o app gravou pagamento, gasto ou abatimento depois que o saldo foi informado.
+ * Com quanto o mês começa ("veio do mês anterior"):
+ *  - ajustado à mão para este mês → esse valor;
+ *  - senão, automático: o que o mês anterior começou + entrou − já pago nele.
+ *    A corrente começa no último mês ajustado; se nenhum foi ajustado, começa do zero
+ *    no mês anterior (ou seja: só a sobra do mês passado).
+ * Devolve também o automático, para o app mostrar quando o valor foi ajustado.
  */
-function apiLerSaldo_() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const aba = ss.getSheetByName(API_ABA_SALDO);
-  if (!aba || aba.getLastRow() < 2) return null;
-  const l = aba.getRange(aba.getLastRow(), 1, 1, 3).getValues()[0];
-  if (!(l[0] instanceof Date) || l[1] === '') return null;
-
-  let depois = [];
-  const log = ss.getSheetByName(API_ABA_LOG);
-  if (log && log.getLastRow() >= 2) {
-    const n = Math.min(log.getLastRow() - 1, 200);
-    depois = log.getRange(log.getLastRow() - n + 1, 1, n, 4).getValues()
-      .filter(r => r[0] instanceof Date && r[0].getTime() > l[0].getTime() &&
-                   /^(Marcou pago|Desfez pago|Lançou gasto|Abateu atrasado)/.test(String(r[2])))
-      .map(r => String(r[3]));
+function apiSaldoInicial_(mes) {
+  const meses = listarMeses().filter(m => mesParaNumero(m) <= mesParaNumero(mes));
+  const idx = meses.indexOf(mes);
+  const ajustes = apiLerAjustesSaldo_();
+  const aj = m => (ajustes[m] && ajustes[m].valor != null) ? ajustes[m] : null;
+  const desde = mesParaNumero(API_CFG.SALDO_DESDE);
+  const vale = mesParaNumero(mes) >= desde || !!aj(mes);
+  if (idx <= 0 || !vale) {
+    const a0 = aj(mes);
+    return { valor: a0 ? a0.valor : 0, auto: 0, ajustado: !!a0, quem: a0 ? a0.quem : '', quando: a0 ? a0.quando : '',
+             de: a0 && idx > 0 ? meses[idx - 1] : '', sobraDe: 0 };
   }
-  const tz = Session.getScriptTimeZone();
+
+  const entradas = obterEntradasPorMes();
+  const cache = {};
+  const sobra = m => (m in cache) ? cache[m] : (cache[m] = (entradas[m] || 0) - obterResumoMes(m).totalPago);
+
+  // a corrente começa no último mês ajustado antes deste; senão, no mês anterior ao SALDO_DESDE (do zero)
+  let k = -1;
+  for (let i = idx - 1; i >= 0; i--) if (aj(meses[i])) { k = i; break; }
+  let run, ini;
+  if (k !== -1) { run = aj(meses[k]).valor; ini = k; }
+  else {
+    run = 0;
+    ini = meses.findIndex(m => mesParaNumero(m) >= desde) - 1;
+    if (ini < 0) ini = Math.max(0, idx - 1);
+  }
+  for (let i = ini; i < idx; i++) run += sobra(meses[i]);
+  const auto = apiR2_(run);
+
+  const a = aj(mes);
   return {
-    valor: apiR2_(Number(l[1]) || 0),
-    quando: Utilities.formatDate(l[0], tz, "dd/MM 'às' HH:mm"),
-    quem: String(l[2] || ''),
-    desatualizado: depois.length > 0,
-    mudancas: depois.slice(-5)
+    valor: a ? a.valor : auto,
+    auto: auto,
+    ajustado: !!a,
+    quem: a ? a.quem : '',
+    quando: a ? a.quando : '',
+    de: meses[idx - 1],
+    sobraDe: apiR2_(sobra(meses[idx - 1]))   // só o que sobrou no mês anterior (entrou − já pago)
   };
 }
 
-/** req = { valor } — grava uma linha nova na aba SALDO (as antigas ficam como histórico). */
+/** req = { mes, valor } — valor vazio ou auto: true volta ao automático. */
 function apiSalvarSaldo_(req, autor) {
-  const valor = apiValor_(req.valor);
-  if (!isFinite(valor) || String(req.valor || '').replace(/[^\d]/g, '') === '') throw new Error('Informe quanto tem na conta.');
-  if (Math.abs(valor) > 1000000) throw new Error('Valor alto demais (' + apiMoeda_(valor) + '). Confira a vírgula.');
+  apiAbaMes_(req.mes);   // confere se o mês existe
+  let valor = null;
+  if (!req.auto) {
+    valor = apiValor_(req.valor);
+    if (!isFinite(valor) || String(req.valor || '').replace(/[^\d]/g, '') === '') throw new Error('Informe o valor.');
+    if (Math.abs(valor) > 1000000) throw new Error('Valor alto demais (' + apiMoeda_(valor) + '). Confira a vírgula.');
+  }
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let aba = ss.getSheetByName(API_ABA_SALDO);
   if (!aba) {
     aba = ss.insertSheet(API_ABA_SALDO, ss.getNumSheets());
-    aba.getRange(1, 1, 1, 3).setValues([['DATA', 'VALOR NA CONTA', 'QUEM']])
+    aba.getRange(1, 1, 1, 4).setValues([['MES', 'VEIO DO MES ANTERIOR', 'QUEM', 'QUANDO']])
        .setFontWeight('bold').setBackground('#434343').setFontColor('#ffffff');
     aba.setFrozenRows(1);
-    aba.setColumnWidth(1, 140); aba.setColumnWidth(2, 140); aba.setColumnWidth(3, 100);
+    aba.setColumnWidth(1, 90); aba.setColumnWidth(2, 170); aba.setColumnWidth(3, 90); aba.setColumnWidth(4, 140);
+    aba.getRange('A:A').setNumberFormat('@');   // texto, para "12/2026" não virar data
   }
-  aba.appendRow([new Date(), valor, autor]);
-  aba.getRange(aba.getLastRow(), 1).setNumberFormat('dd/MM/yyyy HH:mm');
-  aba.getRange(aba.getLastRow(), 2).setNumberFormat('R$ #,##0.00;-R$ #,##0.00');
-  apiLog_(autor, 'Informou saldo', apiMoeda_(valor) + ' na conta');
-  return { gravado: true, msg: 'Saldo na conta: ' + apiMoeda_(valor) + '.' };
+  aba.appendRow([req.mes, valor === null ? '' : valor, autor, new Date()]);
+  const n = aba.getLastRow();
+  aba.getRange(n, 2).setNumberFormat('R$ #,##0.00;-R$ #,##0.00');
+  aba.getRange(n, 4).setNumberFormat('dd/MM/yyyy HH:mm');
+
+  const ini = apiSaldoInicial_(req.mes);
+  apiLog_(autor, 'Ajustou saldo do mês', req.mes + ' · ' + (valor === null ? 'voltou ao automático (' + apiMoeda_(ini.valor) + ')' : apiMoeda_(valor)));
+  return {
+    gravado: true,
+    msg: valor === null
+      ? req.mes + ' voltou a começar com o automático: ' + apiMoeda_(ini.valor) + '.'
+      : req.mes + ' agora começa com ' + apiMoeda_(valor) + '.'
+  };
 }
 
 /* ================= escrita: abater conta atrasada ================= */
