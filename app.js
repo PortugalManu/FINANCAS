@@ -1,8 +1,8 @@
 /* Finanças — app do celular (PWA) da planilha GASTOS JOSÉ/MANU.
  * Só desenha as telas. Toda regra de negócio fica no Apps Script da planilha (apps-script/Api.gs). */
 'use strict';
-const APP_VERSAO = 3;
-const SCRIPT_MINIMO = 3;   // versão do Api.gs que este app espera
+const APP_VERSAO = 5;
+const SCRIPT_MINIMO = 5;   // versão do Api.gs que este app espera
 
 /* ---------------- guardado no aparelho ---------------- */
 const K = { api: 'fin.api', chave: 'fin.chave', usuario: 'fin.usuario', dados: 'fin.dados' };
@@ -278,19 +278,29 @@ function telaMes(d) {
     h += `<p class="aviso info">${ICO.info}<span>Você está vendo <b>${esc(d.mes)}</b>. O mês mais recente é ${esc(d.ultimo)}.</span></p>`;
   }
 
+  const ini = d.inicial || { valor: 0, de: '' };
   h += `<section class="hero">
     <p class="rot">Se pagar tudo o que falta, ${esc(mesCurto(d.mes))} fecha com</p>
     <p class="val num ${c.fechaMes < 0 ? 'neg' : 'pos'}">${brl(c.fechaMes)}</p>
     <dl class="conta num">
-      <dt>Entrou</dt><dd>${brl(c.entrou)}</dd>
+      ${ini.de ? `<dt>Veio de ${esc(mesCurto(ini.de))}${ini.ajustado ? ' (ajustado)' : ''}</dt><dd>${brl(ini.valor)}</dd>` : ''}
+      <dt>${ini.de ? '+ ' : ''}Entrou</dt><dd>${brl(c.entrou)}</dd>
       <dt>− Já pago</dt><dd>${brl(c.pago)}</dd>
       <dt>− Falta pagar</dt><dd>${brl(c.aberto)}</dd>
       <dt class="igual">= Fecha com</dt><dd class="igual">${brl(c.fechaMes)}</dd>
     </dl>
-  </section>
+  </section>`;
+  if (ini.de) {
+    const txt = ini.ajustado
+      ? `ajustado${ini.quem ? ' por ' + esc(ini.quem) : ''}${ini.quando ? ' em ' + esc(ini.quando) : ''} · pelas contas seria ${brl(ini.auto)}`
+      : `o que sobrou em ${esc(mesCurto(ini.de))} pelas contas do app`;
+    h += `<div class="novo-mes"><p>Começou com <b class="num">${brl(ini.valor)}</b><br><span class="muted" style="font-size:13px">${txt}</span></p>
+      ${podeLancar() ? '<button class="btn primario" data-acao="saldo">Ajustar</button>' : ''}</div>`;
+  }
+  h += `
   <div class="kpis">
     <div class="kpi"><p class="rot">Falta pagar</p><p class="val num neg">${brl(c.aberto)}</p><p class="det">${c.qtdAbertas} ${c.qtdAbertas === 1 ? 'conta' : 'contas'}</p></div>
-    <div class="kpi"><p class="rot">Já pago</p><p class="val num">${brl(c.pago)}</p><p class="det">sobra hoje ${brl(c.sobraHoje)}</p></div>
+    <div class="kpi"><p class="rot">Já pago</p><p class="val num">${brl(c.pago)}</p><p class="det">${ini.de ? 'com o que veio, sobra hoje' : 'sobra hoje'} ${brl(c.sobraHoje)}</p></div>
     <div class="kpi"><p class="rot">Atrasado</p><p class="val num">${brl(c.atrasado)}</p><p class="det">${d.atrasadas.length ? esc(d.atrasadas.map(a => a.nome).join(', ')) : 'nada de meses antes'}</p></div>
     <div class="kpi"><p class="rot">Passou no cartão</p><p class="val num">${brl(c.noCartao)}</p><p class="det">fora do total, vai na fatura</p></div>
   </div>`;
@@ -346,6 +356,7 @@ function ligarTela(tela) {
     else if (b.dataset.desfazer) desfazer(Number(b.dataset.desfazer));
     else if (b.dataset.acao === 'criarMes') abrirCriarMes();
     else if (b.dataset.acao === 'instalar') instalar();
+    else if (b.dataset.acao === 'saldo') abrirSaldo();
     else if (b.dataset.acao === 'importarCsv') escolherCsv();
     else if (b.dataset.acao === 'linhaFatura') atualizarLinhaFatura();
     else if (b.dataset.acao === 'sair') sairDoAparelho();
@@ -417,6 +428,40 @@ async function desfazer(linha) {
   if (!ok) return;
   const r = await gravar('pagar', { idEnvio: novoId(), mes: st.dados.mes, linha: x.linha, despesa: x.despesa, valor: x.valor, pago: false });
   if (r) depoisDeGravar(r);
+}
+
+/* ---------------- saldo que veio do mês anterior ---------------- */
+function abrirSaldo() {
+  const d = st.dados, ini = d.inicial;
+  const id = novoId();
+  abrirFolha(`<h2>Com quanto ${esc(mesCurto(d.mes))} começou?</h2>
+    <p class="ctx">Pelas contas do app, sobrou <b class="num">${brl(ini.auto)}</b> de ${esc(mesCurto(ini.de))}. Se vocês gastaram com coisa que não está no app (ou sobrou mais), coloque o valor de verdade.</p>
+    <span class="rot-campo">Veio de ${esc(mesCurto(ini.de))} (R$)</span>
+    <input class="campo num" id="sValor" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${ini.valor.toFixed(2).replace('.', ',')}">
+    <p class="muted" style="font-size:13px;margin:8px 0 0">Se começou negativo, coloque o sinal de menos (ex.: -150,00). Os meses seguintes passam a contar a partir deste valor.</p>
+    ${ini.ajustado ? `<button class="btn secundario cheio" id="sAuto" style="margin-top:14px">Voltar ao automático (${brl(ini.auto)})</button>` : ''}
+    <div class="folha-acoes"><button class="btn secundario" data-fechar>Cancelar</button><button class="btn primario" id="sOk">Salvar</button></div>`,
+  (c, fechar) => {
+    const inp = $('#sValor', c), ok = $('#sOk', c);
+    const validar = () => {
+      const v = lerValor(inp.value.replace(/^\s*-\s*/, ''));
+      const tem = /\d/.test(inp.value) && isFinite(v);
+      ok.disabled = !tem;
+      ok.textContent = tem ? 'Salvar ' + brl(/^\s*-/.test(inp.value) ? -v : v) : 'Salvar';
+    };
+    inp.oninput = validar;
+    ok.onclick = async e => {
+      const r = await gravar('saldo', { idEnvio: id, mes: d.mes, valor: inp.value, mesTela: d.mes }, e.currentTarget);
+      if (r) depoisDeGravar(r, fechar);
+    };
+    const auto = $('#sAuto', c);
+    if (auto) auto.onclick = async e => {
+      const r = await gravar('saldo', { idEnvio: novoId(), mes: d.mes, auto: true, mesTela: d.mes }, e.currentTarget);
+      if (r) depoisDeGravar(r, fechar);
+    };
+    validar();
+    setTimeout(() => { inp.focus(); inp.select(); }, 50);
+  });
 }
 
 /* ---------------- abater conta atrasada ---------------- */
