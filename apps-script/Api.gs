@@ -5,6 +5,7 @@
  *   { token, acao, ...dados }
  * Ações: ping, mes, graficos, pagar, gasto, previaMes, criarMes,
  *        abater (pagamento de conta atrasada, igual ao menu "Registrar pagamento de divida"),
+ *        saldo (quanto tem na conta agora: aba SALDO),
  *        faturas, importarFatura, atualizarLinhaFatura (essas três em Faturas.gs).
  *
  * As contas NÃO são refeitas aqui: os números vêm das mesmas funções do
@@ -25,7 +26,7 @@
  * Não tem onOpen. Só pode existir UM doGet/doPost no projeto.
  **********************************************************************/
 
-const VERSAO_SCRIPT = 3;
+const VERSAO_SCRIPT = 4;
 
 const API_CFG = {
   PESSOAS: ['Manu', 'José'],
@@ -41,6 +42,7 @@ const API_PROP_USUARIOS = 'APP_USUARIOS';   // { chave: { nome, papel, criadaEm 
 const API_PROP_URL_PWA = 'APP_URL_PWA';
 const API_PROP_URL_API = 'APP_URL_API';
 const API_ABA_LOG = 'LOG DO APP';
+const API_ABA_SALDO = 'SALDO';   // DATA | VALOR NA CONTA | QUEM — a última linha é o saldo atual
 
 /* ================= entrada ================= */
 
@@ -96,6 +98,10 @@ function apiRotear_(u, req) {
     case 'criarMes':
       apiExigirLancar_(u);
       return apiComGravacao_(req.idEnvio, null, () => apiCriarMes_(req, u.nome));
+
+    case 'saldo':
+      apiExigirLancar_(u);
+      return apiComGravacao_(req.idEnvio, req.mesTela, () => apiSalvarSaldo_(req, u.nome));
 
     case 'abater':
       apiExigirLancar_(u);
@@ -202,6 +208,7 @@ function apiDadosMes_(mes) {
     },
     contas: contas,
     atrasadas: atrasadas,
+    saldo: apiLerSaldo_(),
     entradas: entradas,
     config: { pessoas: API_CFG.PESSOAS, atalhos: API_CFG.ATALHOS, foraDoCartao: API_CFG.FORA_DO_CARTAO },
     atualizadoEm: Utilities.formatDate(new Date(), tz, "dd/MM 'às' HH:mm")
@@ -274,6 +281,60 @@ function apiAgruparAtrasadas_(pendencias) {
       maisAntigo: itens[0].mes
     };
   }).sort((a, b) => b.saldo - a.saldo);
+}
+
+/* ================= saldo na conta ================= */
+
+/**
+ * Quanto tem na conta agora (a última linha da aba SALDO).
+ * desatualizado = o app gravou pagamento, gasto ou abatimento depois que o saldo foi informado.
+ */
+function apiLerSaldo_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const aba = ss.getSheetByName(API_ABA_SALDO);
+  if (!aba || aba.getLastRow() < 2) return null;
+  const l = aba.getRange(aba.getLastRow(), 1, 1, 3).getValues()[0];
+  if (!(l[0] instanceof Date) || l[1] === '') return null;
+
+  let depois = [];
+  const log = ss.getSheetByName(API_ABA_LOG);
+  if (log && log.getLastRow() >= 2) {
+    const n = Math.min(log.getLastRow() - 1, 200);
+    depois = log.getRange(log.getLastRow() - n + 1, 1, n, 4).getValues()
+      .filter(r => r[0] instanceof Date && r[0].getTime() > l[0].getTime() &&
+                   /^(Marcou pago|Desfez pago|Lançou gasto|Abateu atrasado)/.test(String(r[2])))
+      .map(r => String(r[3]));
+  }
+  const tz = Session.getScriptTimeZone();
+  return {
+    valor: apiR2_(Number(l[1]) || 0),
+    quando: Utilities.formatDate(l[0], tz, "dd/MM 'às' HH:mm"),
+    quem: String(l[2] || ''),
+    desatualizado: depois.length > 0,
+    mudancas: depois.slice(-5)
+  };
+}
+
+/** req = { valor } — grava uma linha nova na aba SALDO (as antigas ficam como histórico). */
+function apiSalvarSaldo_(req, autor) {
+  const valor = apiValor_(req.valor);
+  if (!isFinite(valor) || String(req.valor || '').replace(/[^\d]/g, '') === '') throw new Error('Informe quanto tem na conta.');
+  if (Math.abs(valor) > 1000000) throw new Error('Valor alto demais (' + apiMoeda_(valor) + '). Confira a vírgula.');
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let aba = ss.getSheetByName(API_ABA_SALDO);
+  if (!aba) {
+    aba = ss.insertSheet(API_ABA_SALDO, ss.getNumSheets());
+    aba.getRange(1, 1, 1, 3).setValues([['DATA', 'VALOR NA CONTA', 'QUEM']])
+       .setFontWeight('bold').setBackground('#434343').setFontColor('#ffffff');
+    aba.setFrozenRows(1);
+    aba.setColumnWidth(1, 140); aba.setColumnWidth(2, 140); aba.setColumnWidth(3, 100);
+  }
+  aba.appendRow([new Date(), valor, autor]);
+  aba.getRange(aba.getLastRow(), 1).setNumberFormat('dd/MM/yyyy HH:mm');
+  aba.getRange(aba.getLastRow(), 2).setNumberFormat('R$ #,##0.00;-R$ #,##0.00');
+  apiLog_(autor, 'Informou saldo', apiMoeda_(valor) + ' na conta');
+  return { gravado: true, msg: 'Saldo na conta: ' + apiMoeda_(valor) + '.' };
 }
 
 /* ================= escrita: abater conta atrasada ================= */
@@ -679,10 +740,11 @@ function apiRef_(v) {
 /** "1.234,56" / "105,06" / "1.500" / 105.06 -> número */
 function apiValor_(v) {
   if (typeof v === 'number') return apiR2_(v);
-  let s = String(v || '').replace(/[^\d,.-]/g, '');
+  const neg = /^\s*-/.test(String(v || ''));
+  let s = String(v || '').replace(/[^\d,.]/g, '');
   if (s.indexOf(',') !== -1) s = s.replace(/\./g, '').replace(',', '.');
   else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');   // "1.500" = mil e quinhentos
-  return apiR2_(Number(s));
+  return apiR2_((neg ? -1 : 1) * Number(s));
 }
 
 function apiMoeda_(n) {

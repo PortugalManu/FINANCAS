@@ -1,8 +1,8 @@
 /* Finanças — app do celular (PWA) da planilha GASTOS JOSÉ/MANU.
  * Só desenha as telas. Toda regra de negócio fica no Apps Script da planilha (apps-script/Api.gs). */
 'use strict';
-const APP_VERSAO = 3;
-const SCRIPT_MINIMO = 3;   // versão do Api.gs que este app espera
+const APP_VERSAO = 4;
+const SCRIPT_MINIMO = 4;   // versão do Api.gs que este app espera
 
 /* ---------------- guardado no aparelho ---------------- */
 const K = { api: 'fin.api', chave: 'fin.chave', usuario: 'fin.usuario', dados: 'fin.dados' };
@@ -278,7 +278,21 @@ function telaMes(d) {
     h += `<p class="aviso info">${ICO.info}<span>Você está vendo <b>${esc(d.mes)}</b>. O mês mais recente é ${esc(d.ultimo)}.</span></p>`;
   }
 
-  h += `<section class="hero">
+  const sd = d.mes === d.ultimo ? d.saldo : null;
+  if (sd) {
+    const fecha = Math.round((sd.valor - c.aberto) * 100) / 100;
+    h += `<section class="hero">
+      <p class="rot">Com o que tem na conta, se pagar tudo o que falta, ${esc(mesCurto(d.mes))} fecha com</p>
+      <p class="val num ${fecha < 0 ? 'neg' : 'pos'}">${brl(fecha)}</p>
+      <dl class="conta num">
+        <dt>Na conta (${esc(sd.quando)})</dt><dd>${brl(sd.valor)}</dd>
+        <dt>− Falta pagar</dt><dd>${brl(c.aberto)}</dd>
+        <dt class="igual">= Fecha com</dt><dd class="igual">${brl(fecha)}</dd>
+      </dl>
+      <p class="rot" style="margin-top:10px;font-size:12px">Entrou ${brl(c.entrou)} e já pago ${brl(c.pago)}: isso já está dentro do saldo. O que ainda vai entrar (salário, diárias) não está.</p>
+    </section>`;
+  } else {
+    h += `<section class="hero">
     <p class="rot">Se pagar tudo o que falta, ${esc(mesCurto(d.mes))} fecha com</p>
     <p class="val num ${c.fechaMes < 0 ? 'neg' : 'pos'}">${brl(c.fechaMes)}</p>
     <dl class="conta num">
@@ -287,7 +301,21 @@ function telaMes(d) {
       <dt>− Falta pagar</dt><dd>${brl(c.aberto)}</dd>
       <dt class="igual">= Fecha com</dt><dd class="igual">${brl(c.fechaMes)}</dd>
     </dl>
-  </section>
+  </section>`;
+  }
+  if (d.mes === d.ultimo) {
+    if (sd) {
+      h += `<div class="novo-mes"><p><b class="num">${brl(sd.valor)}</b> na conta<br><span class="muted" style="font-size:13px">informado ${esc(sd.quando)}${sd.quem ? ' por ' + esc(sd.quem) : ''}</span></p>
+        ${podeLancar() ? '<button class="btn primario" data-acao="saldo">Atualizar</button>' : ''}</div>`;
+      if (sd.desatualizado) {
+        h += `<p class="aviso atencao">${ICO.alerta}<span>Depois que o saldo foi informado, o app gravou: ${esc(sd.mudancas.join(' · '))}. Confira o banco e atualize o saldo.</span></p>`;
+      }
+    } else if (podeLancar()) {
+      h += `<div class="novo-mes"><p>Quanto tem na conta agora? Informe para o app calcular com o dinheiro de verdade.</p>
+        <button class="btn primario" data-acao="saldo">Informar</button></div>`;
+    }
+  }
+  h += `
   <div class="kpis">
     <div class="kpi"><p class="rot">Falta pagar</p><p class="val num neg">${brl(c.aberto)}</p><p class="det">${c.qtdAbertas} ${c.qtdAbertas === 1 ? 'conta' : 'contas'}</p></div>
     <div class="kpi"><p class="rot">Já pago</p><p class="val num">${brl(c.pago)}</p><p class="det">sobra hoje ${brl(c.sobraHoje)}</p></div>
@@ -346,6 +374,7 @@ function ligarTela(tela) {
     else if (b.dataset.desfazer) desfazer(Number(b.dataset.desfazer));
     else if (b.dataset.acao === 'criarMes') abrirCriarMes();
     else if (b.dataset.acao === 'instalar') instalar();
+    else if (b.dataset.acao === 'saldo') abrirSaldo();
     else if (b.dataset.acao === 'importarCsv') escolherCsv();
     else if (b.dataset.acao === 'linhaFatura') atualizarLinhaFatura();
     else if (b.dataset.acao === 'sair') sairDoAparelho();
@@ -417,6 +446,34 @@ async function desfazer(linha) {
   if (!ok) return;
   const r = await gravar('pagar', { idEnvio: novoId(), mes: st.dados.mes, linha: x.linha, despesa: x.despesa, valor: x.valor, pago: false });
   if (r) depoisDeGravar(r);
+}
+
+/* ---------------- saldo na conta ---------------- */
+function abrirSaldo() {
+  const sd = st.dados.saldo;
+  const id = novoId();
+  abrirFolha(`<h2>Quanto tem na conta agora?</h2>
+    <p class="ctx">O valor de hoje no banco. O app calcula: na conta − falta pagar. Atualize sempre que pagar algo ou entrar dinheiro.</p>
+    <span class="rot-campo">Na conta (R$)</span>
+    <input class="campo num" id="sValor" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${sd ? sd.valor.toFixed(2).replace('.', ',') : ''}">
+    <p class="muted" style="font-size:13px;margin:8px 0 0">Se a conta estiver negativa, coloque o sinal de menos (ex.: -150,00).</p>
+    <div class="folha-acoes"><button class="btn secundario" data-fechar>Cancelar</button><button class="btn primario" id="sOk">Salvar</button></div>`,
+  (c, fechar) => {
+    const inp = $('#sValor', c), ok = $('#sOk', c);
+    const validar = () => {
+      const v = lerValor(inp.value.replace(/^\s*-\s*/, ''));
+      const tem = /\d/.test(inp.value) && isFinite(v);
+      ok.disabled = !tem;
+      ok.textContent = tem ? 'Salvar ' + brl(/^\s*-/.test(inp.value) ? -v : v) : 'Salvar';
+    };
+    inp.oninput = validar;
+    ok.onclick = async e => {
+      const r = await gravar('saldo', { idEnvio: id, valor: inp.value, mesTela: st.dados.mes }, e.currentTarget);
+      if (r) depoisDeGravar(r, fechar);
+    };
+    validar();
+    setTimeout(() => { inp.focus(); inp.select(); }, 50);
+  });
 }
 
 /* ---------------- abater conta atrasada ---------------- */
