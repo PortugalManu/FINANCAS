@@ -1,9 +1,12 @@
 /**********************************************************************
  * Faturas.gs — tela FATURAS do app do celular (Manu e José)
  *
- * MANU: lê a planilha CARTÃO NUBANK - CONTROLE (abas Lançamentos, Parcelas,
- *   Pagamentos e Resumo) e importa o CSV do Nubank com a MESMA regra do
- *   importador que já existe lá (menu Nubank → Importar fatura):
+ * Cada pessoa tem a sua planilha do cartão, com as mesmas abas
+ * (Resumo, Regras, Lançamentos, Parcelas, Pagamentos):
+ *   MANU → CARTÃO NUBANK - CONTROLE        (ID_CARTAO, no Importar.gs)
+ *   JOSÉ → CARTÃO NUBANK - CONTROLE JOSÉ   (ID_CARTAO_JOSE, no Importar.gs)
+ * A tela lê a planilha da pessoa e importa o CSV do Nubank com a MESMA regra
+ * do importador que já existe nelas (menu Nubank → Importar fatura):
  *   - ignora o que já está na planilha (pode importar o mesmo arquivo de novo)
  *   - categoria pela aba Regras
  *   - parcelado: só a parcela 1 entra (as próximas já estão na aba Parcelas)
@@ -11,15 +14,10 @@
  *   - "Pagamento recebido" depois do dia 12 vira pagamento adiantado
  *   As colunas de fatura dessas abas são fórmulas e não são tocadas.
  *
- * JOSÉ: aba "Lançamentos José" na mesma planilha do cartão (criada sozinha).
- *   Cada CSV é UMA fatura (o vencimento vem do nome do arquivo, ex.:
- *   Nubank_2026-12-08.csv = fatura dez./2026). Reimportar a mesma fatura
- *   troca as linhas dela pelas do arquivo novo.
- *
  * Depois de importar, atualiza o valor da linha FATURA MANU / FATURA JOSÉ
  * do mês na planilha GASTOS (só se a linha ainda NÃO estiver paga).
  *
- * Usa: Importar.gs (ID_CARTAO, ID_FREELANCER), Api.gs (ajudantes api*_).
+ * Usa: Importar.gs (ID_CARTAO, ID_CARTAO_JOSE, ID_FREELANCER), Api.gs (ajudantes api*_).
  **********************************************************************/
 
 const FAT = {
@@ -28,9 +26,7 @@ const FAT = {
   ABA_PAG: 'Pagamentos',
   ABA_REGRAS: 'Regras',
   ABA_RESUMO: 'Resumo',
-  ABA_JOSE: 'Lançamentos José',
-  ABA_CARTOES: 'CARTÕES',        // na planilha do Freelancer
-  NOME_CARTAO: 'Manu',           // coluna "Cartão" da aba CARTÕES
+  ABA_CARTOES: 'CARTÕES',        // na planilha do Freelancer (coluna "Cartão" = Manu ou José)
   PAI: 'Empresa do pai',
   LINHA: { Manu: 'FATURA MANU', 'José': 'FATURA JOSÉ' }
 };
@@ -41,16 +37,31 @@ const FAT_MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set'
 
 /** { pessoa: 'Manu'|'José', fatura: 'MM/AAAA' (vencimento) } */
 function apiFaturas_(pessoa, fatura) {
-  return pessoa === 'José' ? fatDadosJose_(fatura) : fatDadosManu_(fatura);
+  pessoa = pessoa === 'José' ? 'José' : 'Manu';
+  if (!fatTemPlanilha_(pessoa)) {
+    return { pessoa: pessoa, semPlanilha: true, fatura: fatura || fatAtual_(), atual: fatAtual_(), faturas: [],
+             totais: { compras: 0, parcelas: 0, total: 0, pai: 0, meuGasto: 0, jaPago: 0, falta: 0, teto: null, disponivel: null },
+             categorias: [], compras: [], parcelas: [] };
+  }
+  return fatDadosCartao_(pessoa, fatura);
 }
 
-function fatPlanilhaCartao_() {
-  if (typeof ID_CARTAO === 'undefined') throw new Error('ID_CARTAO não encontrado (Importar.gs).');
-  return SpreadsheetApp.openById(ID_CARTAO);
+function fatTemPlanilha_(pessoa) {
+  return pessoa === 'José' ? typeof ID_CARTAO_JOSE !== 'undefined' && !!ID_CARTAO_JOSE
+                           : typeof ID_CARTAO !== 'undefined' && !!ID_CARTAO;
 }
 
-function fatDadosManu_(fatura) {
-  const ss = fatPlanilhaCartao_();
+function fatPlanilhaCartao_(pessoa) {
+  if (!fatTemPlanilha_(pessoa)) {
+    throw new Error(pessoa === 'José'
+      ? 'Falta ligar a planilha do José: coloque a linha const ID_CARTAO_JOSE = \'…\'; no Importar.gs.'
+      : 'ID_CARTAO não encontrado (Importar.gs).');
+  }
+  return SpreadsheetApp.openById(pessoa === 'José' ? ID_CARTAO_JOSE : ID_CARTAO);
+}
+
+function fatDadosCartao_(pessoa, fatura) {
+  const ss = fatPlanilhaCartao_(pessoa);
   const lanc = fatLinhas_(ss.getSheetByName(FAT.ABA_LANC), 6);
   const parc = fatLinhas_(ss.getSheetByName(FAT.ABA_PARC), 7);
   const pag = fatLinhas_(ss.getSheetByName(FAT.ABA_PAG), 4);
@@ -91,7 +102,7 @@ function fatDadosManu_(fatura) {
   const teto = tetos[fatura] != null ? tetos[fatura] : null;
 
   return Object.assign({
-    pessoa: 'Manu',
+    pessoa: pessoa,
     fatura: fatura,
     atual: atual,
     faturas: faturas,
@@ -104,37 +115,7 @@ function fatDadosManu_(fatura) {
     categorias: fatPorCategoria_(compras.concat(parcelas)),
     compras: compras,
     parcelas: parcelas
-  }, fatLinhaGastos_(fatura, 'Manu', meuGasto));
-}
-
-function fatDadosJose_(fatura) {
-  const aba = fatPlanilhaCartao_().getSheetByName(FAT.ABA_JOSE);
-  const linhas = aba ? fatLinhas_(aba, 6) : [];
-  const conjunto = {};
-  linhas.forEach(r => { const f = fatMes_(r[4]); if (f) conjunto[f] = 1; });
-  const faturas = Object.keys(conjunto).sort((a, b) => mesParaNumero(b) - mesParaNumero(a));
-  if (!fatura) fatura = faturas[0] || fatAtual_();
-
-  const compras = linhas.filter(r => fatMes_(r[4]) === fatura && r[1] !== '')
-    .map(r => ({ data: fatDataBR_(r[0]), dataISO: fatISO_(r[0]), descricao: String(r[1]), categoria: String(r[2] || 'Outros'),
-                 valor: apiR2_(Number(r[3]) || 0), pai: false }))
-    .sort((a, b) => a.dataISO < b.dataISO ? 1 : -1);
-  const total = compras.reduce((s, x) => s + x.valor, 0);
-  const importadoEm = linhas.filter(r => fatMes_(r[4]) === fatura).map(r => String(r[5] || ''))[0] || '';
-
-  return Object.assign({
-    pessoa: 'José',
-    fatura: fatura,
-    atual: fatAtual_(),
-    faturas: faturas,
-    temAba: !!aba,
-    importadoEm: importadoEm,
-    totais: { compras: apiR2_(total), parcelas: 0, total: apiR2_(total), pai: 0, meuGasto: apiR2_(total),
-              jaPago: 0, falta: apiR2_(total), teto: null, disponivel: null },
-    categorias: fatPorCategoria_(compras),
-    compras: compras,
-    parcelas: []
-  }, fatLinhaGastos_(fatura, 'José', total));
+  }, fatLinhaGastos_(fatura, pessoa, meuGasto));
 }
 
 /** Como está a linha FATURA MANU/JOSÉ do mês na planilha GASTOS. */
@@ -181,7 +162,7 @@ function apiImportarFatura_(req, autor) {
   const itens = fatLerCsv_(String(req.csv || ''));
   if (!itens.length) throw new Error('Não encontrei lançamentos no arquivo. Confira se é o CSV da fatura do Nubank.');
 
-  const r = pessoa === 'José' ? fatImportarJose_(itens, req.fatura) : fatImportarManu_(itens);
+  const r = fatImportarCartao_(pessoa, itens);
   SpreadsheetApp.flush();
 
   // valor da fatura já recalculado → linha FATURA do mês na GASTOS
@@ -189,7 +170,7 @@ function apiImportarFatura_(req, autor) {
   r.linha = fatAtualizarLinha_(req.fatura, pessoa, dados.totais.meuGasto, autor);
 
   apiLog_(autor, 'Importou fatura ' + pessoa, req.fatura + ' · ' + (req.arquivo || 'CSV') + ' · ' +
-    (pessoa === 'José' ? r.compras + ' lançamentos' : r.compras + ' compras novas, ' + r.parcelados + ' parcelamentos novos, ' + r.repetidos + ' repetidos') +
+    r.compras + ' compras novas, ' + r.parcelados + ' parcelamentos novos, ' + r.repetidos + ' repetidos' +
     ' · ' + r.linha.msg);
 
   r.gravado = true;
@@ -200,8 +181,8 @@ function apiImportarFatura_(req, autor) {
 }
 
 /** Mesma regra do importador da planilha do cartão (Codigo.gs → importarCsv). */
-function fatImportarManu_(itens) {
-  const ss = fatPlanilhaCartao_();
+function fatImportarCartao_(pessoa, itens) {
+  const ss = fatPlanilhaCartao_(pessoa);
   const abaL = ss.getSheetByName(FAT.ABA_LANC);
   const abaP = ss.getSheetByName(FAT.ABA_PARC);
   const abaG = ss.getSheetByName(FAT.ABA_PAG);
@@ -220,7 +201,7 @@ function fatImportarManu_(itens) {
   const pag = nG > 1 ? abaG.getRange(2, 1, nG - 1, 2).getValues() : [];
 
   // o que já foi marcado como da empresa do pai consome as linhas da CARTÕES
-  const cartoes = fatLerCartoes_();
+  const cartoes = fatLerCartoes_(pessoa);
   existentes.forEach(e => { if (e.pai && e.data instanceof Date) fatAcharNoCartoes_(cartoes, e.data, e.valor); });
   parcelas.forEach(p => {
     if (p.pai && p.primeira instanceof Date) {
@@ -302,48 +283,6 @@ function fatImportarManu_(itens) {
            repetidos: repetidos, doPai: doPai, outros: outros };
 }
 
-/** José: o arquivo inteiro é a fatura `fatura`; troca as linhas dela pelas do arquivo. */
-function fatImportarJose_(itens, fatura) {
-  const ss = fatPlanilhaCartao_();
-  const regras = fatRegras_(ss);
-  let aba = ss.getSheetByName(FAT.ABA_JOSE);
-  if (!aba) {
-    aba = ss.insertSheet(FAT.ABA_JOSE);
-    aba.getRange(1, 1, 1, 6).setValues([['Data', 'Descrição', 'Categoria', 'Valor (R$)', 'Fatura (vencimento)', 'Importado em']])
-       .setFontWeight('bold').setBackground('#820ad1').setFontColor('#ffffff');
-    aba.setFrozenRows(1);
-    aba.setColumnWidth(1, 100); aba.setColumnWidth(2, 260); aba.setColumnWidth(3, 170);
-    aba.setColumnWidth(4, 110); aba.setColumnWidth(5, 150); aba.setColumnWidth(6, 140);
-  }
-
-  const venc = fatDataFatura_(fatura);
-  const quando = apiAgora_();
-  const novas = itens
-    .filter(it => !/^pagamento recebido/i.test(it.desc))
-    .map(it => [it.data, it.desc, fatCategoria_(it.desc.replace(/\s*-\s*Parcela\s+\d+\/\d+/i, ''), regras), it.valor, venc, quando])
-    .sort((a, b) => a[0] - b[0]);
-
-  // tira as linhas antigas dessa fatura (de baixo para cima)
-  let removidas = 0;
-  const n = fatUltimaLinha_(aba, 1);
-  if (n > 1) {
-    const vals = aba.getRange(2, 5, n - 1, 1).getValues();
-    for (let i = vals.length - 1; i >= 0; i--) {
-      if (fatMes_(vals[i][0]) === fatura) { aba.deleteRow(i + 2); removidas++; }
-    }
-  }
-  if (novas.length) {
-    const ini = fatUltimaLinha_(aba, 1) + 1;
-    fatGarantirLinhas_(aba, ini + novas.length - 1);
-    aba.getRange(ini, 1, novas.length, 6).setValues(novas);
-    aba.getRange(ini, 1, novas.length, 1).setNumberFormat('dd/mm/yyyy');
-    aba.getRange(ini, 4, novas.length, 1).setNumberFormat('R$ #,##0.00;-R$ #,##0.00');
-    aba.getRange(ini, 5, novas.length, 1).setNumberFormat('mmm/yyyy');
-  }
-  const outros = novas.filter(r => r[2] === 'Outros').map(r => r[1]);
-  return { compras: novas.length, substituidas: removidas, parcelados: 0, pagamentos: 0, repetidos: 0, doPai: [], outros: outros };
-}
-
 /* ================= linha FATURA do mês na GASTOS ================= */
 
 /**
@@ -406,7 +345,7 @@ function fatPreencherMesNovo_(mes, autor) {
   ['Manu', 'José'].forEach(p => {
     try {
       const d = apiFaturas_(p, mes);
-      if (d.fatura !== mes || !(d.compras.length || d.parcelas.length)) return;
+      if (d.semPlanilha || d.fatura !== mes || !(d.compras.length || d.parcelas.length)) return;
       const r = fatAtualizarLinha_(mes, p, d.totais.meuGasto, autor);
       if (r.mudou) msgs.push(r.msg);
     } catch (e) { console.warn('Fatura de ' + p + ' não preenchida: ' + e.message); }
@@ -468,12 +407,12 @@ function fatChave_(desc) {
     .normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '').slice(0, 6);
 }
 
-function fatLerCartoes_() {
+function fatLerCartoes_(nomeCartao) {
   try {
     const aba = SpreadsheetApp.openById(ID_FREELANCER).getSheetByName(FAT.ABA_CARTOES);
     if (!aba) return [];
     return aba.getDataRange().getValues()
-      .filter(r => r[0] instanceof Date && String(r[2]).trim() === FAT.NOME_CARTAO && typeof r[3] === 'number')
+      .filter(r => r[0] instanceof Date && String(r[2]).trim() === nomeCartao && typeof r[3] === 'number')
       .map(r => ({ data: r[0], valor: r[3], usado: false }));
   } catch (e) {
     return [];

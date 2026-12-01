@@ -1,8 +1,8 @@
 /* Finanças — app do celular (PWA) da planilha GASTOS JOSÉ/MANU.
  * Só desenha as telas. Toda regra de negócio fica no Apps Script da planilha (apps-script/Api.gs). */
 'use strict';
-const APP_VERSAO = 6;
-const SCRIPT_MINIMO = 6;   // versão do Api.gs que este app espera
+const APP_VERSAO = 7;
+const SCRIPT_MINIMO = 7;   // versão do Api.gs que este app espera
 
 /* ---------------- guardado no aparelho ---------------- */
 const K = { api: 'fin.api', chave: 'fin.chave', usuario: 'fin.usuario', dados: 'fin.dados' };
@@ -845,28 +845,29 @@ function telaFaturas() {
   h += `<div class="linha-fatura"><label class="rot-campo" for="selFatura" style="margin:0">Fatura (vencimento)</label>
     <select id="selFatura" class="sel-mes">${opcoes.map(x => `<option value="${x}"${x === f.fatura ? ' selected' : ''}>${rotuloFatura(x)}${x === f.atual ? ' · atual' : ''}</option>`).join('')}</select></div>`;
 
+  if (f.semPlanilha) {
+    return h + `<p class="aviso atencao">${ICO.alerta}<span>A planilha do cartão de ${esc(f.pessoa)} ainda não está ligada ao app. No Apps Script da GASTOS, coloque no <b>Importar.gs</b> a linha <b>ID_CARTAO${f.pessoa === 'José' ? '_JOSE' : ''}</b> com o ID da planilha.</span></p>`;
+  }
   const vazia = !f.compras.length && !f.parcelas.length;
   if (vazia) {
-    if (f.pessoa !== 'José') h += `<p class="aviso info">${ICO.info}<span>Nada lançado nesta fatura ainda.</span></p>`;
+    h += `<p class="aviso info">${ICO.info}<span>Nada lançado nesta fatura ainda.</span></p>`;
   } else {
     h += `<section class="hero">
       <p class="rot">Fatura ${esc(rotuloFatura(f.fatura))} · ${esc(f.pessoa)}</p>
       <p class="val num">${brl(t.total)}</p>
       <dl class="conta num">
-        ${f.pessoa === 'Manu' ? `<dt>Compras</dt><dd>${brl(t.compras)}</dd><dt>Parcelas</dt><dd>${brl(t.parcelas)}</dd>` : ''}
+        <dt>Compras</dt><dd>${brl(t.compras)}</dd><dt>Parcelas</dt><dd>${brl(t.parcelas)}</dd>
         ${t.pai ? `<dt>− Empresa do pai</dt><dd>${brl(t.pai)}</dd>` : ''}
-        <dt class="igual">= ${f.pessoa === 'Manu' ? 'Meu gasto' : 'Total'}</dt><dd class="igual">${brl(t.meuGasto)}</dd>
+        <dt class="igual">= Meu gasto</dt><dd class="igual">${brl(t.meuGasto)}</dd>
       </dl>
     </section>`;
-    if (f.pessoa === 'Manu') {
+    {
       h += `<div class="kpis">
         <div class="kpi"><p class="rot">Teto</p><p class="val num">${t.teto == null ? '—' : brl(t.teto)}</p>
           <p class="det">${t.disponivel == null ? '' : t.disponivel < 0 ? '<span class="neg">passou ' + brl(-t.disponivel) + '</span>' : 'sobra ' + brl(t.disponivel)}</p></div>
         <div class="kpi"><p class="rot">Falta pagar</p><p class="val num">${brl(t.falta)}</p>
           <p class="det">${t.jaPago ? 'já pago antes ' + brl(t.jaPago) : 'nada pago antes'}</p></div>
       </div>`;
-    } else if (f.importadoEm) {
-      h += `<p class="muted" style="font-size:13px;margin:0 4px 10px">Importada em ${esc(f.importadoEm)}</p>`;
     }
   }
 
@@ -888,13 +889,9 @@ function telaFaturas() {
     h += `<div class="aviso ${g.existeMes && g.existeLinha && !g.difere ? 'ok' : 'atencao'} col">${ICO.info}<div><span>${txt}</span>${botao ? '<div>' + botao + '</div>' : ''}</div></div>`;
   }
 
-  if (f.pessoa === 'José') {
-    h += `<p class="aviso info">${ICO.info}<span>A fatura do José vai ser ligada à planilha <b>CARTÃO NUBANK - CONTROLE JOSÉ</b>. Por enquanto a importação dele fica desligada.</span></p>`;
-  } else if (podeLancar()) {
+  if (podeLancar()) {
     h += `<button class="btn secundario cheio" data-acao="importarCsv" style="margin-bottom:6px">${ICO.baixar.replace('M12 4v11M7 10l5 5 5-5', 'M12 15V4M7 9l5-5 5 5')}Importar fatura (CSV)</button>
-      <p class="muted" style="font-size:12px;margin:0 4px 6px">${f.pessoa === 'Manu'
-        ? 'Pode importar o mesmo arquivo de novo: o que já está na planilha é ignorado.'
-        : 'Importar de novo a mesma fatura troca os lançamentos dela pelos do arquivo.'}</p>`;
+      <p class="muted" style="font-size:12px;margin:0 4px 6px">Vai para a planilha do cartão de ${esc(f.pessoa)}. Pode importar o mesmo arquivo de novo: o que já está lá é ignorado.</p>`;
   }
 
   if (!vazia) {
@@ -905,7 +902,7 @@ function telaFaturas() {
     h += dobra('Compras (' + f.compras.length + ')', brl(t.compras), f.compras.length ? f.compras.map(x => `<div class="item"><div class="info">
       <div class="nome">${esc(x.descricao)}</div><div class="meta">${esc(x.data)} · ${esc(x.categoria)}${x.pai ? ' · empresa do pai' : ''}</div></div>
       <div class="v num${x.valor < 0 ? ' pos' : ''}">${brl(x.valor)}</div></div>`).join('') : '<div class="vazio">Nenhuma compra.</div>');
-    if (f.pessoa === 'Manu') {
+    {
       h += dobra('Parcelas (' + f.parcelas.length + ')', brl(t.parcelas), f.parcelas.length ? f.parcelas.map(x => `<div class="item"><div class="info">
         <div class="nome">${esc(x.descricao)}</div><div class="meta">parcela ${esc(x.parcela)} · ${esc(x.categoria)}${x.pai ? ' · empresa do pai' : ''}</div></div>
         <div class="v num">${brl(x.valor)}</div></div>`).join('') : '<div class="vazio">Nenhuma parcela.</div>');
@@ -983,9 +980,7 @@ function abrirImportar(nome, texto, pv) {
     </ul>
     <span class="rot-campo">De qual fatura é (vencimento)?</span>
     <select class="campo" id="iFatura">${opcoes.map(x => `<option value="${x}"${x === base ? ' selected' : ''}>${rotuloFatura(x)}${x === doNome ? ' (pelo nome do arquivo)' : ''}</option>`).join('')}</select>
-    <p class="aviso info" style="margin-top:12px">${ICO.info}<span>${pessoa === 'Manu'
-      ? 'Entra na planilha do cartão com a mesma regra do menu Nubank: o que já está lá é ignorado, parcelado só entra a parcela 1 e o que é da empresa do pai é marcado sozinho.'
-      : 'Os lançamentos vão para a aba "Lançamentos José" da planilha do cartão. Se essa fatura já tinha sido importada, as linhas dela são trocadas pelas do arquivo.'}
+    <p class="aviso info" style="margin-top:12px">${ICO.info}<span>Entra na planilha do cartão de ${esc(pessoa)} com a mesma regra do menu Nubank: o que já está lá é ignorado, parcelado só entra a parcela 1 e o que é da empresa do pai é marcado sozinho.
       Depois, a linha ${esc(pessoa === 'Manu' ? 'FATURA MANU' : 'FATURA JOSÉ')} do mês é atualizada na GASTOS (se ainda não estiver paga).</span></p>
     <div class="folha-acoes"><button class="btn secundario" data-fechar>Cancelar</button><button class="btn primario" id="iOk">Importar</button></div>`,
   (c, fechar) => {
@@ -1006,10 +1001,7 @@ function mostrarResultado(r) {
   if (r.repetido) { toast('Já estava importado.'); return; }
   const lis = arr => '<ul class="lista-previa">' + arr.map(x => `<li><span>${esc(x)}</span></li>`).join('') + '</ul>';
   let h = `<h2>Fatura importada</h2><p class="ctx">${esc(r.msg)}</p><ul class="lista-previa">`;
-  if (r.pessoa === 'José') {
-    h += `<li><span>Lançamentos gravados</span><span class="num">${r.compras}</span></li>`;
-    if (r.substituidas) h += `<li><span>Linhas antigas trocadas</span><span class="num">${r.substituidas}</span></li>`;
-  } else {
+  {
     h += `<li><span>Compras novas</span><span class="num">${r.compras}</span></li>
       <li><span>Parcelamentos novos</span><span class="num">${r.parcelados}</span></li>
       <li><span>Pagamentos adiantados</span><span class="num">${r.pagamentos}</span></li>

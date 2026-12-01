@@ -22,7 +22,7 @@ apps-script/
 - **Gráficos:** quem pagou no mês, gastos por mês (fixas × variáveis) e entrou × saiu.
 - **Faturas (Manu / José):** a fatura de cada mês, com compras, parcelas, empresa do pai, meu gasto, teto e o que falta pagar.
   - **Manu:** os dados vêm da planilha CARTÃO NUBANK - CONTROLE. O botão **Importar fatura (CSV)** usa a mesma regra do menu Nubank: o que já está lá é ignorado, parcelado só entra a parcela 1, o que bate com a aba CARTÕES vira "Empresa do pai" e pagamento recebido depois do dia 12 vira pagamento adiantado.
-  - **José:** o CSV vai para a aba **Lançamentos José** da planilha do cartão (criada sozinha na primeira importação), com as categorias da aba Regras. Cada arquivo é uma fatura; importar de novo a mesma fatura troca os lançamentos dela.
+  - **José:** igual à Manu, mas na planilha **CARTÃO NUBANK - CONTROLE JOSÉ** dele (mesmas abas). Para ligar, coloque no `Importar.gs` da GASTOS a linha `const ID_CARTAO_JOSE = '…';` com o ID da planilha (o ID não fica neste repositório público). Na aba CARTÕES do Freelancer, as compras dele são as da coluna Cartão = José.
   - O mês da fatura vem do nome do arquivo (`Nubank_2026-12-08.csv` = dez./2026) e dá para trocar antes de importar.
   - Depois de importar, a linha **FATURA MANU / FATURA JOSÉ** do mês na GASTOS recebe o valor da fatura, desde que ainda não esteja paga. Linha paga nunca é mudada pelo app. Se a aba do mês ainda não existe, o valor entra sozinho quando você criar o mês.
 - **Diárias do José:** são puxadas sozinhas da planilha do Freelancer quando o app abre (no máximo a cada 10 minutos, e só se algo mudou).
@@ -74,7 +74,7 @@ Para cortar o acesso de alguém: **📱 App do celular → Revogar acesso**.
 ---
 
 ## Testes
-A porta foi testada com uma cópia dos dados de 05, 06, 07, 10 e 11/2026 e da fatura dez./26, simulando o Google por baixo (48 testes do mês, 15 do abatimento, 15 do saldo, 19 de editar/apagar e 46 das faturas, com o CSV real `Nubank_2026-12-08.csv`). O app foi testado no tamanho de um celular contra esse simulador. Os testes não ficam neste repositório porque ele é público e eles contêm os valores.
+A porta foi testada com uma cópia dos dados de 05, 06, 07, 10 e 11/2026 e da fatura dez./26, simulando o Google por baixo (48 testes do mês, 15 do abatimento, 15 do saldo, 19 de editar/apagar e 48 das faturas (Manu e José), com o CSV real `Nubank_2026-12-08.csv`). O app foi testado no tamanho de um celular contra esse simulador. Os testes não ficam neste repositório porque ele é público e eles contêm os valores.
 
 Com os dados de 11/2026, o app mostra: entrou R$ 6.661,15 − já pago R$ 6.780,98 − falta pagar R$ 2.043,27 (7 contas) = **fecha com −R$ 2.163,10**, e atrasado R$ 1.065,64 (UNIÃO 05 a 07/26).
 
