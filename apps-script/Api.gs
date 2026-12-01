@@ -21,13 +21,13 @@
  * Usa de outros arquivos: Config.gs (PLANILHA, PREFIXO_FATURA, ABA_ENTRADAS),
  * Dados.gs (listarMeses, obterUltimoMes, somarMeses, mesParaNumero,
  * obterResumoMes, obterPendencias, obterFluxo), Relatorio.gs (atualizarRelatorio),
- * Importar.gs (importarEntradas, ID_FREELANCER, ID_CARTAO), Faturas.gs.
+ * Importar.gs (importarEntradas, ID_FREELANCER, ID_CARTAO, ID_CARTAO_JOSE), Faturas.gs.
  * Para conferir se está tudo lá: rode a função apiTestar() no editor.
  *
  * Não tem onOpen. Só pode existir UM doGet/doPost no projeto.
  **********************************************************************/
 
-const VERSAO_SCRIPT = 6;
+const VERSAO_SCRIPT = 7;
 
 const API_CFG = {
   PESSOAS: ['Manu', 'José'],
@@ -1059,6 +1059,7 @@ function apiTestar() {
     'importarEntradas (Importar.gs)': typeof importarEntradas === 'function',
     'ID_FREELANCER (Importar.gs)': typeof ID_FREELANCER !== 'undefined',
     'ID_CARTAO (Importar.gs)': typeof ID_CARTAO !== 'undefined',
+    'ID_CARTAO_JOSE (Importar.gs)': typeof ID_CARTAO_JOSE !== 'undefined',
     'Faturas.gs': typeof apiFaturas_ === 'function'
   };
   const faltando = Object.keys(precisa).filter(k => !precisa[k]);
@@ -1073,9 +1074,12 @@ function apiTestar() {
   const p = apiPreviaMes_();
   console.log('Próximo mês: ' + p.novo + (p.jaExiste ? ' (já existe)' : '') + ' · ' + p.copiar.length + ' contas fixas seriam copiadas.');
   if (typeof apiFaturas_ === 'function') {
-    const f = apiFaturas_('Manu', '');
-    console.log('Fatura Manu ' + f.fatura + ': total ' + apiMoeda_(f.totais.total) + ' · meu gasto ' + apiMoeda_(f.totais.meuGasto) +
-      (f.totais.teto != null ? ' · teto ' + apiMoeda_(f.totais.teto) : '') + ' · ' + f.compras.length + ' compras, ' + f.parcelas.length + ' parcelas');
+    ['Manu', 'José'].forEach(p => {
+      const f = apiFaturas_(p, '');
+      if (f.semPlanilha) { console.log('Fatura ' + p + ': planilha não ligada (falta ID_CARTAO' + (p === 'José' ? '_JOSE' : '') + ' no Importar.gs).'); return; }
+      console.log('Fatura ' + p + ' ' + f.fatura + ': total ' + apiMoeda_(f.totais.total) + ' · meu gasto ' + apiMoeda_(f.totais.meuGasto) +
+        (f.totais.teto != null ? ' · teto ' + apiMoeda_(f.totais.teto) : '') + ' · ' + f.compras.length + ' compras, ' + f.parcelas.length + ' parcelas');
+    });
   }
   console.log('Chaves cadastradas: ' + Object.keys(apiUsuarios_()).length);
 }
