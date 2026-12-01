@@ -253,3 +253,7 @@ details.dobra > summary .sec-titulo span:first-child { flex: 1; }
 .linha-fatura { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 2px 12px; }
 .aviso.col > div { display: grid; gap: 8px; flex: 1; }
 .aviso.col .btn { width: 100%; }
+
+/* ===== Editar ===== */
+[data-editar] { cursor: pointer; }
+.ico-editar { width: 15px; height: 15px; margin-left: 6px; vertical-align: -2px; color: var(--muted); opacity: .8; }
