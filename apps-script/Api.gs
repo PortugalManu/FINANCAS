@@ -27,7 +27,7 @@
  * Não tem onOpen. Só pode existir UM doGet/doPost no projeto.
  **********************************************************************/
 
-const VERSAO_SCRIPT = 7;
+const VERSAO_SCRIPT = 8;
 
 const API_CFG = {
   PESSOAS: ['Manu', 'José'],

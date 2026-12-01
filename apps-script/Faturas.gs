@@ -450,8 +450,12 @@ function fatMes_(v) {
 
 function fatRotulo_(mes) { const p = mes.split('/'); return FAT_MESES[Number(p[0]) - 1] + './' + p[1]; }
 
-/** Fatura que vence no mês seguinte ao de hoje (igual ao Resumo: EOMONTH(hoje)+8). */
+/**
+ * Fatura que a tela abre: a que vence no mês mais recente da GASTOS (a FATURA MANU/JOSÉ
+ * daquela aba). Sem aba de mês, cai na fatura aberta hoje (igual ao Resumo: EOMONTH(hoje)+8).
+ */
 function fatAtual_() {
+  try { if (typeof obterUltimoMes === 'function') return obterUltimoMes(); } catch (e) {}
   const h = new Date();
   return fatMes_(new Date(h.getFullYear(), h.getMonth() + 1, 8));
 }
