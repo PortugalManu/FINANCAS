@@ -1,8 +1,8 @@
 /* Finanças — app do celular (PWA) da planilha GASTOS JOSÉ/MANU.
  * Só desenha as telas. Toda regra de negócio fica no Apps Script da planilha (apps-script/Api.gs). */
 'use strict';
-const APP_VERSAO = 5;
-const SCRIPT_MINIMO = 5;   // versão do Api.gs que este app espera
+const APP_VERSAO = 6;
+const SCRIPT_MINIMO = 6;   // versão do Api.gs que este app espera
 
 /* ---------------- guardado no aparelho ---------------- */
 const K = { api: 'fin.api', chave: 'fin.chave', usuario: 'fin.usuario', dados: 'fin.dados' };
@@ -64,7 +64,8 @@ const ICO = {
   alerta: '<svg viewBox="0 0 24 24"><path d="M12 4l9 16H3zM12 10v4M12 17h.01"/></svg>',
   cal: '<svg viewBox="0 0 24 24"><path d="M7 3v3M17 3v3M4 9h16M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM12 12v5M9.5 14.5h5"/></svg>',
   baixar: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
-  sair: '<svg viewBox="0 0 24 24"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/></svg>'
+  sair: '<svg viewBox="0 0 24 24"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/></svg>',
+  lapis: '<svg viewBox="0 0 24 24" class="ico-editar"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>'
 };
 
 /* ---------------- avisos ---------------- */
@@ -310,7 +311,7 @@ function telaMes(d) {
   h += abertas.length ? abertas.map(x => {
     const venceu = noMesDeHoje && x.vence && x.vence < d.diaHoje;
     const meta = (x.vence ? (venceu ? 'venceu dia ' : 'vence dia ') + x.vence : 'sem vencimento') + ' · ' + x.tipo;
-    return `<div class="item"><div class="info"><div class="nome">${esc(x.despesa)}</div>
+    return `<div class="item"><div class="info"${podeLancar() ? ` data-editar="${x.linha}"` : ''}><div class="nome">${esc(x.despesa)}${podeLancar() ? ICO.lapis : ''}</div>
       <div class="meta${venceu ? ' venceu' : ''}">${esc(meta)}</div></div>
       <div class="v num">${brl(x.valor)}</div>
       ${podeLancar() ? `<button class="btn-pagar" data-pagar="${x.linha}">Pagar</button>` : ''}</div>`;
@@ -331,12 +332,12 @@ function telaMes(d) {
       <div class="meta">${esc(x.quem || '—')}${x.auto ? ' · puxado sozinho da planilha do Freelancer' : ''}</div></div>
       <div class="v num">${brl(x.valor)}</div></div>`).join('') : '<div class="vazio">Nada lançado na aba ENTRADAS para este mês.</div>');
 
-  h += dobra('Passou no cartão', brl(c.noCartao), cartao.length ? cartao.map(x => `<div class="item"><div class="info">
-      <div class="nome">${esc(x.despesa)}</div><div class="meta">${esc(x.quem || '—')} · entra na fatura do mês seguinte</div></div>
+  h += dobra('Passou no cartão', brl(c.noCartao), cartao.length ? cartao.map(x => `<div class="item"><div class="info"${podeLancar() ? ` data-editar="${x.linha}"` : ''}>
+      <div class="nome">${esc(x.despesa)}${podeLancar() ? ICO.lapis : ''}</div><div class="meta">${esc(x.quem || '—')} · entra na fatura do mês seguinte</div></div>
       <div class="v num">${brl(x.valor)}</div></div>`).join('') : '<div class="vazio">Nada lançado no cartão.</div>');
 
-  h += dobra('Já pagas', brl(soma(pagas)), pagas.length ? pagas.map(x => `<div class="item pago"><div class="info">
-      <div class="nome">${esc(x.despesa)}</div><div class="meta">${esc(x.quem || '—')}${x.quitacao ? ' · quita ' + esc(x.quitacao) : ''}</div></div>
+  h += dobra('Já pagas', brl(soma(pagas)), pagas.length ? pagas.map(x => `<div class="item pago"><div class="info"${podeLancar() ? ` data-editar="${x.linha}"` : ''}>
+      <div class="nome">${esc(x.despesa)}${podeLancar() ? ICO.lapis : ''}</div><div class="meta">${esc(x.quem || '—')}${x.quitacao ? ' · quita ' + esc(x.quitacao) : ''}</div></div>
       <div class="v num">${brl(x.valor)}</div>
       ${podeLancar() ? `<button class="btn-link" data-desfazer="${x.linha}">desfazer</button>` : ''}</div>`).join('') : '<div class="vazio">Nada pago ainda.</div>');
 
@@ -349,9 +350,10 @@ function dobra(titulo, total, corpo) {
 
 function ligarTela(tela) {
   tela.onclick = e => {
-    const b = e.target.closest('[data-pagar],[data-desfazer],[data-abater],[data-acao]');
+    const b = e.target.closest('[data-pagar],[data-desfazer],[data-abater],[data-acao],[data-editar]');
     if (!b) return;
-    if (b.dataset.abater) abrirAbater(Number(b.dataset.abater));
+    if (b.dataset.editar) abrirEditar(Number(b.dataset.editar));
+    else if (b.dataset.abater) abrirAbater(Number(b.dataset.abater));
     else if (b.dataset.pagar) abrirPagar(Number(b.dataset.pagar));
     else if (b.dataset.desfazer) desfazer(Number(b.dataset.desfazer));
     else if (b.dataset.acao === 'criarMes') abrirCriarMes();
@@ -505,6 +507,69 @@ function abrirAbater(i) {
       if (r) depoisDeGravar(r, fechar);
     };
     validar();
+  });
+}
+
+/* ---------------- editar / apagar conta ---------------- */
+function abrirEditar(linha) {
+  const x = achar(linha); if (!x) return;
+  const d = st.dados;
+  const original = { despesa: x.despesa, valor: x.valor };
+  const e = { tipo: x.tipo === 'Fixo' ? 'Fixo' : 'Variavel', forma: x.cartao ? 'Cartão' : 'À vista', idEnvio: novoId() };
+  const status = x.cartao ? 'passou no cartão' : x.pago ? 'paga' + (x.quem ? ' por ' + x.quem : '') : 'não paga';
+  abrirFolha(`<h2>Editar conta</h2>
+    <p class="ctx">${esc(d.mes)} · ${esc(status)}${x.quitacao ? ' · quita ' + esc(x.quitacao) : ''}</p>
+    <span class="rot-campo">Nome</span>
+    <input class="campo" id="eNome" maxlength="60" autocomplete="off" style="text-transform:uppercase" value="${esc(x.despesa)}">
+    <span class="rot-campo">Valor</span>
+    <input class="campo num" id="eValor" inputmode="decimal" autocomplete="off" value="${x.valor.toFixed(2).replace('.', ',')}">
+    <span class="rot-campo">Vence dia (opcional)</span>
+    <input class="campo" id="eVence" inputmode="numeric" maxlength="2" placeholder="1 a 31" value="${x.vence || ''}">
+    <span class="rot-campo">Tipo</span>
+    <div class="seg" id="eTipo"><button type="button" class="chip" data-v="Variavel">Variável</button><button type="button" class="chip" data-v="Fixo">Fixo (todo mês)</button></div>
+    ${x.fatura ? '' : `<span class="rot-campo">Como pagou</span>
+    <div class="seg" id="eForma"><button type="button" class="chip" data-v="À vista">Pix / débito / dinheiro</button><button type="button" class="chip" data-v="Cartão">Cartão de crédito</button></div>
+    <p class="muted" style="font-size:13px;margin:8px 0 0">No cartão, a conta sai do total do mês: o dinheiro sai pela FATURA.</p>`}
+    <div class="folha-acoes"><button class="btn secundario" data-fechar>Cancelar</button><button class="btn primario" id="eOk">Salvar</button></div>
+    <button class="btn-link" id="eApagar" style="display:block;margin:14px auto 0;color:var(--danger)">Apagar esta conta</button>`,
+  (c, fechar) => {
+    const nome = $('#eNome', c), valor = $('#eValor', c), vence = $('#eVence', c), ok = $('#eOk', c);
+    const marcar = (id, v) => c.querySelectorAll('#' + id + ' .chip').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+    marcar('eTipo', e.tipo); marcar('eForma', e.forma);
+    $('#eTipo', c).onclick = ev => { const b = ev.target.closest('.chip'); if (!b) return; e.tipo = b.dataset.v; marcar('eTipo', e.tipo); };
+    const fm = $('#eForma', c);
+    if (fm) fm.onclick = ev => { const b = ev.target.closest('.chip'); if (!b) return; e.forma = b.dataset.v; marcar('eForma', e.forma); };
+    const validar = () => {
+      const v = lerValor(valor.value);
+      const vOk = !vence.value.trim() || (/^\d{1,2}$/.test(vence.value.trim()) && +vence.value >= 1 && +vence.value <= 31);
+      ok.disabled = !nome.value.trim() || !(v > 0) || !vOk;
+    };
+    [nome, valor, vence].forEach(i => { i.oninput = validar; });
+    validar();
+    const pedido = extra => Object.assign({ idEnvio: e.idEnvio, mes: d.mes, linha: x.linha, original,
+      novo: { despesa: nome.value.trim(), valor: valor.value, vence: vence.value.trim(), tipo: e.tipo, forma: e.forma } }, extra);
+    ok.onclick = async ev => {
+      const p = pedido({});
+      const r = await gravar('editar', p, ev.currentTarget);
+      if (!r) return;
+      if (r.aviso === 'foraDoPlano') {
+        fechar();
+        const sim = await confirmar('Fora do plano', `<b>${esc(r.despesa)}</b> é conta de boleto/Pix e não deveria ir no cartão de crédito. Marcar como cartão mesmo assim?`, 'Marcar mesmo assim', 'perigo');
+        if (!sim) return;
+        const r2 = await gravar('editar', Object.assign(p, { confirmarForaDoPlano: true }));
+        if (r2) depoisDeGravar(r2);
+        return;
+      }
+      if (!r.gravado) { fechar(); toast(r.msg || 'Nada mudou.'); return; }
+      depoisDeGravar(r, fechar);
+    };
+    $('#eApagar', c).onclick = async () => {
+      fechar();
+      const sim = await confirmar('Apagar conta?', `<b>${esc(x.despesa)}</b> (${brl(x.valor)}) sai da aba ${esc(d.mes)}${x.pago ? '. <b>Ela está marcada como paga</b>: o "já pago" do mês também diminui' : ''}. Não dá para desfazer pelo app.`, 'Apagar', 'perigo');
+      if (!sim) return;
+      const r = await gravar('apagar', { idEnvio: novoId(), mes: d.mes, linha: x.linha, original });
+      if (r) depoisDeGravar(r);
+    };
   });
 }
 

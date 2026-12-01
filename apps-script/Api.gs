@@ -6,6 +6,7 @@
  * Ações: ping, mes, graficos, pagar, gasto, previaMes, criarMes,
  *        abater (pagamento de conta atrasada, igual ao menu "Registrar pagamento de divida"),
  *        saldo (ajuste do saldo que veio do mês anterior: aba SALDO),
+ *        editar / apagar (uma conta da aba do mês),
  *        faturas, importarFatura, atualizarLinhaFatura (essas três em Faturas.gs).
  *
  * As contas NÃO são refeitas aqui: os números vêm das mesmas funções do
@@ -26,7 +27,7 @@
  * Não tem onOpen. Só pode existir UM doGet/doPost no projeto.
  **********************************************************************/
 
-const VERSAO_SCRIPT = 5;
+const VERSAO_SCRIPT = 6;
 
 const API_CFG = {
   PESSOAS: ['Manu', 'José'],
@@ -101,6 +102,14 @@ function apiRotear_(u, req) {
     case 'criarMes':
       apiExigirLancar_(u);
       return apiComGravacao_(req.idEnvio, null, () => apiCriarMes_(req, u.nome));
+
+    case 'editar':
+      apiExigirLancar_(u);
+      return apiComGravacao_(req.idEnvio, req.mes, () => apiEditar_(req, u.nome));
+
+    case 'apagar':
+      apiExigirLancar_(u);
+      return apiComGravacao_(req.idEnvio, req.mes, () => apiApagar_(req, u.nome));
 
     case 'saldo':
       apiExigirLancar_(u);
@@ -521,6 +530,91 @@ function apiPagar_(req, autor) {
     gravado: true,
     msg: pagar ? nomeAgora + ' marcado como pago (' + quem + ').' : nomeAgora + ' voltou para "não pago".'
   };
+}
+
+/* ================= escrita: editar / apagar conta ================= */
+
+/** Confere se a linha ainda é a conta que o app mostrou (nome + valor). Devolve a linha lida. */
+function apiConferirLinha_(aba, linha, original) {
+  linha = Number(linha);
+  if (!original || !(linha >= PLANILHA.PRIMEIRA_LINHA && linha <= aba.getLastRow())) throw new Error('Conta inválida. Atualize o app.');
+  const row = aba.getRange(linha, 1, 1, PLANILHA.TOTAL_COLUNAS).getValues()[0];
+  const nome = String(row[PLANILHA.COL_DESPESA - 1]).trim();
+  const valor = apiR2_(Number(row[PLANILHA.COL_VALOR - 1]) || 0);
+  if (apiNorm_(nome) !== apiNorm_(original.despesa) || Math.abs(valor - Number(original.valor)) > 0.004) {
+    throw new Error('Essa conta mudou na planilha. Atualize o app e tente de novo.');
+  }
+  return { linha: linha, row: row, nome: nome, valor: valor };
+}
+
+/**
+ * req = { mes, linha, original: { despesa, valor },
+ *         novo: { despesa, valor, vence, tipo ('Fixo'|'Variavel'), forma ('À vista'|'Cartão') },
+ *         confirmarForaDoPlano }
+ * Não mexe em PAGO / QUEM PAGO (isso é o botão Pagar) nem em REF.
+ */
+function apiEditar_(req, autor) {
+  const aba = apiAbaMes_(req.mes);
+  const at = apiConferirLinha_(aba, req.linha, req.original);
+  const n = req.novo || {};
+
+  const despesa = String(n.despesa || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!despesa) throw new Error('Informe o nome da conta.');
+  if (despesa.length > 60) throw new Error('Nome muito longo (máx. 60 letras).');
+  const valor = apiValor_(n.valor);
+  if (!(valor > 0)) throw new Error('Informe um valor maior que zero.');
+  if (valor > API_CFG.VALOR_MAXIMO) throw new Error('Valor alto demais (' + apiMoeda_(valor) + '). Confira a vírgula.');
+  let vence = '';
+  if (n.vence !== '' && n.vence != null) {
+    vence = Number(n.vence);
+    if (!(vence >= 1 && vence <= 31) || Math.floor(vence) !== vence) throw new Error('Vencimento é um dia de 1 a 31.');
+  }
+  const tipo = n.tipo === 'Fixo' ? 'Fixo' : 'Variavel';
+  const ehFatura = apiNorm_(apiBase_(despesa)).indexOf(PREFIXO_FATURA) === 0;
+  const cartao = n.forma === 'Cartão' && !ehFatura;
+  if (cartao && apiForaDoCartao_(despesa) && req.confirmarForaDoPlano !== true) {
+    return { gravado: false, aviso: 'foraDoPlano', despesa: despesa, valor: valor };
+  }
+
+  const antes = {
+    despesa: at.nome, valor: at.valor,
+    vence: apiVence_(at.row[PLANILHA.COL_VENCE - 1]),
+    tipo: apiNorm_(at.row[PLANILHA.COL_TIPO - 1]).indexOf('FIX') === 0 ? 'Fixo' : 'Variavel',
+    cartao: (function (f) { return f.indexOf('CART') === 0 || f.indexOf('CRED') === 0; })(apiNorm_(at.row[PLANILHA.COL_FORMA - 1]))
+  };
+  const mudou = [];
+  if (despesa !== antes.despesa) mudou.push('nome: ' + antes.despesa + ' → ' + despesa);
+  if (Math.abs(valor - antes.valor) > 0.004) mudou.push('valor: ' + apiMoeda_(antes.valor) + ' → ' + apiMoeda_(valor));
+  if (String(vence) !== String(antes.vence)) mudou.push('vence: ' + (antes.vence || '—') + ' → ' + (vence || '—'));
+  if (tipo !== antes.tipo) mudou.push('tipo: ' + antes.tipo + ' → ' + tipo);
+  if (cartao !== antes.cartao) mudou.push(cartao ? 'passou para o cartão' : 'saiu do cartão (à vista)');
+  if (!mudou.length) return { gravado: false, msg: 'Nada mudou.' };
+
+  const L = at.linha;
+  if (despesa !== antes.despesa) aba.getRange(L, PLANILHA.COL_DESPESA).setValue(despesa);
+  if (Math.abs(valor - antes.valor) > 0.004) aba.getRange(L, PLANILHA.COL_VALOR).setValue(valor);
+  if (String(vence) !== String(antes.vence)) aba.getRange(L, PLANILHA.COL_VENCE).setValue(vence);
+  if (tipo !== antes.tipo) aba.getRange(L, PLANILHA.COL_TIPO).setValue(tipo);
+  if (cartao !== antes.cartao) aba.getRange(L, PLANILHA.COL_FORMA).setValue(cartao ? 'Cartão' : '');
+  apiNota_(aba.getRange(L, PLANILHA.COL_DESPESA), 'Editado pelo app em ' + apiAgora_() + ' — ' + autor + ' (' + mudou.join('; ') + ').');
+  apiLog_(autor, 'Editou conta', req.mes + ' · ' + antes.despesa + ' · ' + mudou.join('; '));
+  return { gravado: true, msg: despesa + ' atualizado.' };
+}
+
+/** req = { mes, linha, original: { despesa, valor } } — apaga a linha da aba do mês. */
+function apiApagar_(req, autor) {
+  const aba = apiAbaMes_(req.mes);
+  const at = apiConferirLinha_(aba, req.linha, req.original);
+  const pago = apiNorm_(at.row[PLANILHA.COL_PAGO - 1]) === 'SIM';
+  const quem = String(at.row[PLANILHA.COL_PESSOA - 1] || '').trim();
+  if (aba.getLastRow() - PLANILHA.PRIMEIRA_LINHA < 1) {
+    // única conta da aba: só limpa (apagar a linha deixaria a aba sem linhas de dados)
+    aba.getRange(at.linha, 1, 1, PLANILHA.TOTAL_COLUNAS).clearContent().clearNote();
+  } else {
+    aba.deleteRow(at.linha);
+  }
+  apiLog_(autor, 'Apagou conta', req.mes + ' · ' + at.nome + ' · ' + apiMoeda_(at.valor) + (pago ? ' · estava paga' + (quem ? ' (' + quem + ')' : '') : ''));
+  return { gravado: true, msg: at.nome + ' (' + apiMoeda_(at.valor) + ') apagado de ' + req.mes + '.' };
 }
 
 /* ================= escrita: novo gasto ================= */
