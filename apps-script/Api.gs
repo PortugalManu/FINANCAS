@@ -7,6 +7,7 @@
  *        abater (pagamento de conta atrasada, igual ao menu "Registrar pagamento de divida"),
  *        saldo (ajuste do saldo que veio do mês anterior: aba SALDO),
  *        editar / apagar (uma conta da aba do mês),
+ *        importarTudo (puxar diárias do José e o meu gasto das faturas para a aba do mês),
  *        faturas, importarFatura, atualizarLinhaFatura (essas três em Faturas.gs).
  *
  * As contas NÃO são refeitas aqui: os números vêm das mesmas funções do
@@ -27,7 +28,7 @@
  * Não tem onOpen. Só pode existir UM doGet/doPost no projeto.
  **********************************************************************/
 
-const VERSAO_SCRIPT = 8;
+const VERSAO_SCRIPT = 9;
 
 const API_CFG = {
   PESSOAS: ['Manu', 'José'],
@@ -102,6 +103,10 @@ function apiRotear_(u, req) {
     case 'criarMes':
       apiExigirLancar_(u);
       return apiComGravacao_(req.idEnvio, null, () => apiCriarMes_(req, u.nome));
+
+    case 'importarTudo':
+      apiExigirLancar_(u);
+      return apiComGravacao_(req.idEnvio, req.mes, () => apiImportarTudo_(req, u.nome));
 
     case 'editar':
       apiExigirLancar_(u);
@@ -787,41 +792,87 @@ function apiCriarMes_(req, autor) {
 function apiSincronizarEntradas_(forcar, autor) {
   const cache = CacheService.getScriptCache();
   if (!forcar && cache.get('sync_entradas')) return false;
-  if (typeof ID_FREELANCER === 'undefined' || typeof importarEntradas !== 'function') return false;
-
   const trava = LockService.getScriptLock();
   if (!trava.tryLock(10000)) return false;
   try {
     cache.put('sync_entradas', '1', API_CFG.SINCRONIZAR_ENTRADAS_MIN * 60);
-
-    const origem = SpreadsheetApp.openById(ID_FREELANCER).getSheetByName('RECEBIMENTOS');
-    if (!origem) return false;
-    const novas = origem.getRange('G2:I60').getValues()
-      .filter(l => /^\d{2}\/\d{4}$/.test(String(l[0]).trim()) && apiValor_(l[2]) > 0)
-      .map(l => String(l[0]).trim() + '|' + apiR2_(apiValor_(l[2])) + '|' + String(l[1]).trim())
-      .sort();
-
-    const aba = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ABA_ENTRADAS);
-    const atuais = (aba && aba.getLastRow() >= 2)
-      ? aba.getRange(2, 1, aba.getLastRow() - 1, 4).getValues()
-          .filter(l => String(l[1]).indexOf('(auto)') !== -1)
-          .map(l => apiRef_(l[0]) + '|' + apiR2_(Number(l[2]) || 0) + '|' + String(l[3]).trim())
-          .sort()
-      : [];
-
-    if (novas.join('#') === atuais.join('#')) return false;
-
-    importarEntradas();
-    SpreadsheetApp.flush();
-    try { atualizarRelatorio(); } catch (e) { console.warn('RELATORIO não atualizado: ' + e.message); }
-    apiLog_(autor || 'app', 'Puxou diárias do José', novas.length + ' mês(es) atualizados da planilha do Freelancer');
-    return true;
+    const r = apiPuxarEntradas_(autor);
+    if (r.mudou) {
+      try { atualizarRelatorio(); } catch (e) { console.warn('RELATORIO não atualizado: ' + e.message); }
+    }
+    return r.mudou;
   } catch (e) {
     console.warn('Entradas do José não sincronizadas: ' + e.message);
     return false;
   } finally {
     trava.releaseLock();
   }
+}
+
+/** O trabalho de puxar as diárias (sem trava e sem atualizar o RELATORIO). { mudou, msg } */
+function apiPuxarEntradas_(autor) {
+  if (typeof ID_FREELANCER === 'undefined' || typeof importarEntradas !== 'function') {
+    return { mudou: false, msg: 'Diárias: Importar.gs não encontrado.' };
+  }
+  const origem = SpreadsheetApp.openById(ID_FREELANCER).getSheetByName('RECEBIMENTOS');
+  if (!origem) return { mudou: false, msg: 'Diárias: aba RECEBIMENTOS não encontrada no Freelancer.' };
+  const novas = origem.getRange('G2:I60').getValues()
+    .filter(l => /^\d{2}\/\d{4}$/.test(String(l[0]).trim()) && apiValor_(l[2]) > 0)
+    .map(l => String(l[0]).trim() + '|' + apiR2_(apiValor_(l[2])) + '|' + String(l[1]).trim())
+    .sort();
+
+  const aba = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ABA_ENTRADAS);
+  const atuais = (aba && aba.getLastRow() >= 2)
+    ? aba.getRange(2, 1, aba.getLastRow() - 1, 4).getValues()
+        .filter(l => String(l[1]).indexOf('(auto)') !== -1)
+        .map(l => apiRef_(l[0]) + '|' + apiR2_(Number(l[2]) || 0) + '|' + String(l[3]).trim())
+        .sort()
+    : [];
+
+  if (novas.join('#') === atuais.join('#')) return { mudou: false, msg: 'Diárias do José: já estavam em dia.' };
+
+  importarEntradas();
+  SpreadsheetApp.flush();
+  apiLog_(autor || 'app', 'Puxou diárias do José', novas.length + ' mês(es) atualizados da planilha do Freelancer');
+  return { mudou: true, msg: 'Diárias do José atualizadas da planilha do Freelancer.' };
+}
+
+/**
+ * Botão "Puxar diárias e faturas" (igual ao menu "Importar fatura e diarias"):
+ * puxa as diárias do José na hora e põe o meu gasto de cada fatura na linha FATURA do mês.
+ * Linha FATURA já paga não é mexida; fatura sem nenhum lançamento também não.
+ * req = { mes }
+ */
+function apiImportarTudo_(req, autor) {
+  const mes = req.mes && listarMeses().indexOf(req.mes) !== -1 ? req.mes : obterUltimoMes();
+  const itens = [];
+  let mudou = false;
+
+  try {
+    const e = apiPuxarEntradas_(autor);
+    itens.push(e.msg);
+    if (e.mudou) mudou = true;
+    CacheService.getScriptCache().put('sync_entradas', '1', API_CFG.SINCRONIZAR_ENTRADAS_MIN * 60);
+  } catch (err) { itens.push('Diárias do José: não deu para puxar (' + err.message + ').'); }
+
+  if (typeof apiFaturas_ === 'function') {
+    ['Manu', 'José'].forEach(p => {
+      try {
+        const d = apiFaturas_(p, mes);
+        if (d.semPlanilha) { itens.push('Fatura de ' + p + ': planilha do cartão não ligada.'); return; }
+        if (d.fatura !== mes || !(d.compras.length || d.parcelas.length)) {
+          itens.push('Fatura de ' + p + ' (' + fatRotulo_(mes) + '): sem lançamentos na planilha do cartão, não mexi.');
+          return;
+        }
+        const r = fatAtualizarLinha_(mes, p, d.totais.meuGasto, autor);
+        itens.push(r.msg);
+        if (r.mudou) mudou = true;
+      } catch (err) { itens.push('Fatura de ' + p + ': não deu para puxar (' + err.message + ').'); }
+    });
+  }
+
+  apiLog_(autor, 'Puxou diárias e faturas', mes + ' · ' + itens.join(' · '));
+  return { gravado: mudou, mesTela: mes, msg: mudou ? 'Pronto: ' + mes + ' atualizado.' : 'Tudo já estava em dia.', itens: itens };
 }
 
 /* ================= ajudantes ================= */

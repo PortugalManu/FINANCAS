@@ -26,6 +26,7 @@ apps-script/
   - O mês da fatura vem do nome do arquivo (`Nubank_2026-12-08.csv` = dez./2026) e dá para trocar antes de importar.
   - Depois de importar, a linha **FATURA MANU / FATURA JOSÉ** do mês na GASTOS recebe o valor da fatura, desde que ainda não esteja paga. Linha paga nunca é mudada pelo app. Se a aba do mês ainda não existe, o valor entra sozinho quando você criar o mês.
 - **Diárias do José:** são puxadas sozinhas da planilha do Freelancer quando o app abre (no máximo a cada 10 minutos, e só se algo mudou).
+- **Puxar diárias e faturas** (em Mais): igual ao menu "Importar fatura e diarias". Puxa as diárias do José na hora e põe o meu gasto das faturas da Manu e do José na linha FATURA do mês (linha paga não é mexida; fatura sem lançamentos também não). Útil quando a fatura foi importada pelo menu da planilha do cartão.
 - Os números saem das mesmas funções do RELATORIO, então app e planilha batem sempre. Depois de cada gravação, o RELATORIO é atualizado.
 - Um toque duplo grava uma vez só. Cada ação fica registrada na aba **LOG DO APP** e numa notinha na célula.
 

@@ -1,8 +1,8 @@
 /* Finanças — app do celular (PWA) da planilha GASTOS JOSÉ/MANU.
  * Só desenha as telas. Toda regra de negócio fica no Apps Script da planilha (apps-script/Api.gs). */
 'use strict';
-const APP_VERSAO = 7;
-const SCRIPT_MINIMO = 7;   // versão do Api.gs que este app espera
+const APP_VERSAO = 8;
+const SCRIPT_MINIMO = 9;   // versão do Api.gs que este app espera
 
 /* ---------------- guardado no aparelho ---------------- */
 const K = { api: 'fin.api', chave: 'fin.chave', usuario: 'fin.usuario', dados: 'fin.dados' };
@@ -359,6 +359,7 @@ function ligarTela(tela) {
     else if (b.dataset.acao === 'criarMes') abrirCriarMes();
     else if (b.dataset.acao === 'instalar') instalar();
     else if (b.dataset.acao === 'saldo') abrirSaldo();
+    else if (b.dataset.acao === 'importarTudo') importarTudo(b);
     else if (b.dataset.acao === 'importarCsv') escolherCsv();
     else if (b.dataset.acao === 'linhaFatura') atualizarLinhaFatura();
     else if (b.dataset.acao === 'sair') sairDoAparelho();
@@ -1024,6 +1025,10 @@ function telaMais() {
     h += `<button class="opcao" data-acao="criarMes">${ICO.cal}<span class="info"><b>Criar o mês novo</b>
       <span>Cria a aba ${esc(st.dados.proximo)} com as contas fixas de ${esc(st.dados.ultimo)}</span></span></button>`;
   }
+  if (podeLancar() && st.dados) {
+    h += `<button class="opcao" data-acao="importarTudo">${ICO.baixar}<span class="info"><b>Puxar diárias e faturas</b>
+      <span>Diárias do José (Freelancer) e o meu gasto das faturas da Manu e do José na aba ${esc(st.dados.mes)}. As diárias já vêm sozinhas quando o app abre; use para forçar agora.</span></span></button>`;
+  }
   if (st.instalar) {
     h += `<button class="opcao" data-acao="instalar">${ICO.baixar}<span class="info"><b>Instalar o app</b><span>Ícone na tela inicial, abre em tela cheia</span></span></button>`;
   }
@@ -1032,6 +1037,18 @@ function telaMais() {
   h += `</div><p class="rodape">${u ? esc(u.nome) + ' · ' + (u.papel === 'admin' ? 'pode lançar' : 'só leitura') + '<br>' : ''}
     App versão ${APP_VERSAO} · script da planilha ${st.versaoScript ? 'versão ' + st.versaoScript : '—'}</p>`;
   return h;
+}
+async function importarTudo(botao) {
+  const r = await gravar('importarTudo', { idEnvio: novoId(), mes: st.dados.mes }, botao);
+  if (!r) return;
+  if (botao) botao.disabled = false;
+  st.faturaTela = null;   // a tela Faturas recarrega com os valores novos
+  render();
+  const itens = r.itens || [r.msg];
+  abrirFolha(`<h2>${esc(r.repetido ? 'Já estava feito' : r.msg)}</h2>
+    <ul class="lista-previa">${itens.map(x => `<li><span>${esc(x)}</span></li>`).join('')}</ul>
+    <div class="folha-acoes"><button class="btn primario" data-fechar>Pronto</button></div>`);
+  vibrar(30);
 }
 async function instalar() {
   if (!st.instalar) return;
